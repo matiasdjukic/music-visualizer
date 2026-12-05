@@ -1,6 +1,6 @@
 {
   "name": "visualizador-retro",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Visualizador de música retro que reacciona al audio del sistema (Spotify, Apple Music, YouTube…)",
   "homepage": "https://github.com/matiasdjukic/music-visualizer",
   "repository": {
@@ -82,6 +82,19 @@
     "publish": {
       "provider": "github",
       "releaseType": "release"
+    },
+    "pacman": {
+      "depends": [
+        "gtk3",
+        "nss",
+        "alsa-lib",
+        "libxss",
+        "libxtst",
+        "libnotify",
+        "xdg-utils",
+        "at-spi2-core",
+        "util-linux-libs"
+      ]
     }
   }
 }
