@@ -204,31 +204,41 @@ function detect(d, x, t, gap){
   return hit;
 }
 
-// ---- Intensidad: lo que pasa ahora (≈0,5 s) comparado con lo normal en la canción (≈20 s).
-// Sube con solos (más notas rápidas = más cambios, y sonido más brillante) y con partes más duras.
-const S = { init: false, on: 0, song: 0, quiet: 0, fS: 0, fL: 0, cS: 0, cL: 0, lS: 0, lL: 0, raw: 0 };
+// ---- Intensidad (solo para lo "psicodélico"): compara lo que suena ahora (≈0,5 s) con lo normal
+// en la canción (≈20 s). Sube cuando el sonido se vuelve más brillante y con más detalle por
+// encima de 250 Hz (solos, sintes, capas con efectos). Si lo que sube son los graves
+// (un riff de bajo, un bombo más fuerte), se frena.
+const S = { init: false, on: 0, song: 0, quiet: 0, fS: 0, fL: 0, cS: 0, cL: 0, bS: 0, bL: 0, raw: 0 };
 let intens = 0;
 function resetSong(){ S.init = false; S.on = 0; intens = 0; gateOpen = 0; }
 function intensity(dt){
-  let flux = 0, cen = 0, cw = 0;
+  let flux = 0, nf = 0, cen = 0, cw = 0, pLow = 0, pAll = 0;
   for (let i = 0; i < NB; i++){
-    const d = dbA[i] - prevDb[i]; if (d > 0) flux += Math.min(d, 20); prevDb[i] = dbA[i];
-    const e = Math.max(0, dbA[i] - (gPeak - 45)); cen += e * i; cw += e;
+    const d = dbA[i] - prevDb[i]; prevDb[i] = dbA[i];
+    if (bands[i].zone > 0){ if (d > 0) flux += Math.min(d, 20); nf++; }      // cambios solo en medios y agudos
+    const e = Math.max(0, dbA[i] - (gPeak - 45)); cen += e * i; cw += e;     // brillo (centroide)
+    const p = Math.pow(10, dbA[i] / 10); pAll += p; if (bands[i].zone === 0) pLow += p;
   }
-  flux /= NB; cen = cw ? cen / cw / (NB - 1) : 0;
-  const loud = gPeakRaw;
+  flux /= nf; cen = cw ? cen / cw / (NB - 1) : 0;
+  const bass = pAll ? pLow / pAll : 0;                                        // cuánto pesan los graves
   if (gateOpen < .5){ S.on = 0; if ((S.quiet += dt) > 2) S.init = false; return; }   // silencio largo = canción nueva
   S.quiet = 0; if ((S.on += dt) < .4) return;     // espera a que el sonido sea estable
-  if (!S.init){ Object.assign(S, { init: true, song: 0, fS: flux, fL: flux, cS: cen, cL: cen, lS: loud, lL: loud }); }
+  if (!S.init){ Object.assign(S, { init: true, song: 0, fS: flux, fL: flux, cS: cen, cL: cen, bS: bass, bL: bass }); }
   const aS = 1 - Math.exp(-dt / .5);
-  S.fS += (flux - S.fS) * aS; S.cS += (cen - S.cS) * aS; S.lS += (loud - S.lS) * aS;
-  // la referencia sube despacio (no se "acostumbra" al solo) y baja más rápido
-  // los primeros segundos de cada canción la referencia aprende rápido
+  S.fS += (flux - S.fS) * aS; S.cS += (cen - S.cS) * aS; S.bS += (bass - S.bS) * aS;
+  // la referencia sube despacio (no se "acostumbra" al solo) y baja más rápido;
+  // los primeros segundos de cada canción aprende rápido
   S.song += dt; const warm = S.song < 5;
-  const up = 1 - Math.exp(-dt / (warm ? .8 : 30)), dn = 1 - Math.exp(-dt / (warm ? .8 : 8));
+  const up = 1 - Math.exp(-dt / (warm ? .8 : 30)), dn = 1 - Math.exp(-dt / (warm ? .8 : 15));
   const ema = (L, x) => L + (x - L) * (x > L ? up : dn);
-  S.fL = ema(S.fL, S.fS); S.cL = ema(S.cL, S.cS); S.lL = ema(S.lL, S.lS);
-  S.raw = warm ? 0 : 1.2 * Math.max(0, Math.log2((S.fS + .3) / (S.fL + .3))) + 8 * Math.max(0, S.cS - S.cL) + (S.lS - S.lL) / 5;
+  const bassUp = clamp((S.bS - S.bL) / .08) + clamp((S.cL - S.cS) / .04);      // los graves mandan más de lo normal
+  // durante una parte de graves no se mueve la referencia de brillo: así, cuando vuelve
+  // la parte normal, no parece "más brillante de lo normal"
+  if (warm || bassUp < .5){ S.fL = ema(S.fL, S.fS); S.cL = ema(S.cL, S.cS); }
+  S.bL = ema(S.bL, S.bS);
+  const bright = 9 * Math.max(0, S.cS - S.cL);                                 // más brillante de lo normal
+  const detail = 1.2 * Math.max(0, Math.log2((S.fS + .3) / (S.fL + .3)));      // más notas / texturas arriba
+  S.raw = warm ? 0 : (bright + detail * Math.min(1, bright * 2 + .25)) * (1 - clamp(bassUp));
   intens += (clamp((S.raw - .25) / .8) - intens) * (1 - Math.exp(-dt / .35));
 }
 
@@ -250,7 +260,6 @@ function demo(t){
   gateOpen = 1;
 }
 
-let gPeakRaw = -60;
 function analyse(t){
   const dt = Math.min(.1, Math.max(.001, (t - lastT) / 1000)); lastT = t;
   if (!an) demo(t);
@@ -271,7 +280,6 @@ function analyse(t){
     const db = raw + 4.5 * Math.log2(b.fc / 1000);    // compensa que la música siempre tiene más graves
     dbA[i] = db; if (raw > gRaw) gRaw = raw; if (db > gTilt) gTilt = db;
   }
-  gPeakRaw = gRaw;
   if (an){
     const rawLevel = clamp((gRaw + 100) / 80);
     gateOpen += ((rawLevel > ui.gate ? 1 : 0) - gateOpen) * .1;
@@ -537,7 +545,7 @@ function frame(t){
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
-window.vizDebug = () => ({ intens, raw: S.raw, fS: S.fS, fL: S.fL, cS: S.cS, cL: S.cL, lS: S.lS, lL: S.lL });
+window.vizDebug = () => ({ intens, raw: S.raw, fS: S.fS, fL: S.fL, cS: S.cS, cL: S.cL, bS: S.bS, bL: S.bL });
 if (IS_APP) start();     // en la app arranca solo
 }
 </script>
