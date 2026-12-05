@@ -209,11 +209,15 @@ function detect(d, x, t, gap){
 // encima de 250 Hz (solos, sintes, capas con efectos). Si lo que sube son los graves
 // (un riff de bajo, un bombo más fuerte), se frena.
 const S = { init: false, on: 0, song: 0, quiet: 0, fS: 0, fL: 0, cS: 0, cL: 0, bS: 0, bL: 0, raw: 0 };
-let intens = 0;
-function resetSong(){ S.init = false; S.on = 0; intens = 0; gateOpen = 0; }
+// ---- Drops: salto brusco en el que suben a la vez los graves Y los agudos (entra todo).
+// Una parte de solo bajo no cuenta: ahí los agudos bajan o se quedan igual.
+const DR = { loS: -60, hiS: -60, toS: -60, loM: -60, hiM: -60, toM: -60, on: false, ref: -60, low: 0, last: -1e9, level: 0 };
+let intens = 0, impact = 0;
+function resetSong(){ S.init = false; S.on = 0; intens = 0; gateOpen = 0; DR.on = false; DR.level = 0; DR.init = false; }
 function intensity(dt){
-  let flux = 0, nf = 0, cen = 0, cw = 0, pLow = 0, pAll = 0;
+  let flux = 0, nf = 0, cen = 0, cw = 0, pLow = 0, pAll = 0, pHi = 0;
   for (let i = 0; i < NB; i++){
+    if (bands[i].fc > 2000) pHi += Math.pow(10, dbA[i] / 10);
     const d = dbA[i] - prevDb[i]; prevDb[i] = dbA[i];
     if (bands[i].zone > 0){ if (d > 0) flux += Math.min(d, 20); nf++; }      // cambios solo en medios y agudos
     const e = Math.max(0, dbA[i] - (gPeak - 45)); cen += e * i; cw += e;     // brillo (centroide)
@@ -238,8 +242,29 @@ function intensity(dt){
   S.bL = ema(S.bL, S.bS);
   const bright = 9 * Math.max(0, S.cS - S.cL);                                 // más brillante de lo normal
   const detail = 1.2 * Math.max(0, Math.log2((S.fS + .3) / (S.fL + .3)));      // más notas / texturas arriba
-  S.raw = warm ? 0 : (bright + detail * Math.min(1, bright * 2 + .25)) * (1 - clamp(bassUp));
-  intens += (clamp((S.raw - .25) / .8) - intens) * (1 - Math.exp(-dt / .35));
+  // --- detector de drops ---
+  const dBp = p => 10 * Math.log10(p + 1e-12), lo = dBp(pLow), hi = dBp(pHi), to = dBp(pAll);
+  if (!DR.init) Object.assign(DR, { init: true, loS: lo, hiS: hi, toS: to, loM: lo, hiM: hi, toM: to });
+  const aF = 1 - Math.exp(-dt / .25), aM = 1 - Math.exp(-dt / 4);       // ahora (≈0,25 s) frente a "lo de antes" (≈4 s)
+  DR.loS += (lo - DR.loS) * aF; DR.hiS += (hi - DR.hiS) * aF; DR.toS += (to - DR.toS) * aF;
+  const jumpTo = DR.toS - DR.toM, jumpHi = DR.hiS - DR.hiM, jumpLo = DR.loS - DR.loM;
+  const now = S.song;
+  if (!warm && !DR.on && jumpTo > 4 && jumpHi > 3 && jumpLo > 3 && now - DR.last > 6){   // entran graves Y agudos
+    DR.on = true; DR.ref = DR.toM; DR.refLo = DR.loM; DR.low = 0; DR.last = now; impact = 1; DR.at = now;   // ¡drop!
+  }
+  if (DR.on){
+    // dura mientras la música siga claramente más llena que antes del drop
+    // (y con los graves por encima de antes: si se van, el drop se acabó)
+    if (DR.toS - DR.ref < 2 || DR.loS - DR.refLo < 1.5) DR.low += dt; else DR.low = 0;
+    if (DR.low > .8) DR.on = false;
+  }
+  DR.level = DR.on ? 1 : DR.level * Math.exp(-dt / 1.2);                     // al acabar, se apaga rápido
+  DR.loM += (DR.loS - DR.loM) * aM; DR.hiM += (DR.hiS - DR.hiM) * aM; DR.toM += (DR.toS - DR.toM) * aM;
+
+  // en un drop los graves no frenan el efecto
+  S.raw = warm ? 0 : (bright + detail * Math.min(1, bright * 2 + .25)) * (1 - clamp(bassUp) * (1 - DR.level));
+  const target = Math.max(clamp((S.raw - .25) / .8), .9 * DR.level);
+  intens += (target - intens) * (1 - Math.exp(-dt / (target > intens ? .15 : .35)));
 }
 
 function demo(t){
@@ -356,7 +381,7 @@ function bars(){
   const rows = 22, top = 6, bottom = H - 6, cell = (bottom - top) / rows, bw = (W - 8) / NB;
   for (let i = 0; i < NB; i++){
     const u = i / (NB - 1), x = 4 + i * bw, lit = Math.round(lvl[i] * rows);
-    peaks[i] = Math.max(peaks[i] - .12, lit);
+    peaks[i] = Math.max(peaks[i] - .12, lit, impact > .9 ? rows - 1 : 0);
     g.fillStyle = colorAt(u);
     for (let r = 0; r < rows; r++){ g.globalAlpha = r < lit ? .45 + .55 * r / rows : .06; g.fillRect(x + 1, bottom - (r + 1) * cell + 1, bw - 2, cell - 2); }
     if (lit > 0 && E > .1){ g.fillStyle = '#fff'; g.globalAlpha = Math.min(.7, E * .8); g.fillRect(x + 1, bottom - lit * cell + 1, bw - 2, cell - 2); }  // puntas al rojo blanco
@@ -542,10 +567,19 @@ function frame(t){
     o.drawImage(tintA, x0 - off, y0, dw, dh); o.drawImage(tintB, x0 + off, y0, dw, dh); o.restore();
   }
   if (kick * E > .05){ o.fillStyle = `rgba(255,255,255,${Math.min(.16, kick * E * .22)})`; o.fillRect(0, 0, out.width, out.height); }
+  if (impact > .02){
+    // golpe del drop: destello y onda expansiva desde el centro
+    const fxk = Math.min(1, ui.fx);
+    o.fillStyle = `rgba(255,255,255,${impact * impact * .55 * fxk})`; o.fillRect(0, 0, out.width, out.height);
+    const r = (1 - impact) * Math.hypot(out.width, out.height) * .6;
+    o.save(); o.strokeStyle = `rgba(255,220,255,${impact * fxk})`; o.lineWidth = 6 + 30 * impact; o.shadowColor = '#ff2975'; o.shadowBlur = 40;
+    o.beginPath(); o.ellipse(out.width / 2, out.height / 2, r * 1.35, r, 0, 0, Math.PI * 2); o.stroke(); o.restore();
+    impact *= .93;
+  }
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
-window.vizDebug = () => ({ intens, raw: S.raw, fS: S.fS, fL: S.fL, cS: S.cS, cL: S.cL, bS: S.bS, bL: S.bL });
+window.vizDebug = () => ({ dropAt: DR.at, drop: DR.level, dropOn: DR.on, intens, raw: S.raw, fS: S.fS, fL: S.fL, cS: S.cS, cL: S.cL, bS: S.bS, bL: S.bL });
 if (IS_APP) start();     // en la app arranca solo
 }
 </script>

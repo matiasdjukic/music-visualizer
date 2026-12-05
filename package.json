@@ -1,6 +1,6 @@
 {
   "name": "visualizador-retro",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "Visualizador de música retro que reacciona al audio del sistema (Spotify, Apple Music, YouTube…)",
   "homepage": "https://github.com/matiasdjukic/music-visualizer",
   "repository": {
