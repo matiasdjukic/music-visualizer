@@ -193,7 +193,7 @@ const lvl = new Float32Array(NB), slow = new Float32Array(NB).fill(-80), dbA = n
 const Z = [0, 0, 0], O = [0, 0, 0];
 const det = [0, 1, 2].map(() => ({ m: 0, v: .01, last: 0, val: 0, str: 0 }));
 let gPeak = -30, gateOpen = 0, hue = 0, lastT = 0;
-const follow = (c, v) => v > c ? c + (v - c) * .75 : c + (v - c) * .16;   // sube al instante, baja suave
+const follow = (c, v) => v > c ? c + (v - c) * .85 : c + (v - c) * .26;   // sube al instante, baja rápido
 
 // detector de golpe adaptativo; "str" = lo fuerte que fue respecto a lo normal en la canción
 function detect(d, x, t, gap){
@@ -282,7 +282,7 @@ function analyse(t){
   const R = 48 / (ui.sens * (1 + .35 * E));             // en los momentos intensos se abre más el rango
   for (let i = 0; i < NB; i++){
     const level = Math.pow(clamp((dbA[i] - (gPeak - R)) / R), 1.8);
-    slow[i] += (dbA[i] - slow[i]) * .1;
+    slow[i] += (dbA[i] - slow[i]) * .12;
     const on = clamp((dbA[i] - slow[i] - 1) / 8);
     onA[i] = on;
     const wz = bands[i].zone === 1 ? ui.voice : 1;
@@ -291,7 +291,7 @@ function analyse(t){
   for (let z = 0; z < 3; z++){
     let s = 0, so = 0; for (const i of zoneIdx[z]){ s += lvl[i]; so += onA[i]; }
     Z[z] = s / zoneIdx[z].length; O[z] = so / zoneIdx[z].length * gateOpen;
-    det[z].val *= z === 2 ? .8 : .88;
+    det[z].val *= z === 2 ? .76 : .84;
   }
   if (detect(det[0], O[0], t, 180)) hue = (hue + 37) % 360;
   detect(det[1], O[1], t, 150); det[1].val *= ui.voice; detect(det[2], O[2], t, 90);
@@ -309,7 +309,7 @@ const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a)); return t * t *
 const path = (pts, close) => { g.beginPath(); pts.forEach(([x, y], j) => j ? g.lineTo(x, y) : g.moveTo(x, y)); if (close) g.closePath(); };
 
 const wp = [.1, .1, .1];
-function trig(w, len){ for (let i = 1; i < w.length - len; i++) if (w[i - 1] < 0 && w[i] >= 0) return i; return 0; }
+function trig(w, len){ for (let i = w.length - len - 1; i > 0; i--) if (w[i - 1] < 0 && w[i] >= 0) return i; return w.length - len; }
 function scope(){
   // una sola línea: a la izquierda la onda de los graves, en el centro la de las voces,
   // a la derecha la de los agudos, fundidas sin cortes

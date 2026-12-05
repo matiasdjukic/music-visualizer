@@ -11,6 +11,10 @@ const path = require('path');
 if (process.platform === 'linux' && !process.env.PULSE_SOURCE) {
   process.env.PULSE_SOURCE = '@DEFAULT_MONITOR@';
 }
+// búfer de captura pequeño (10 ms) para que la imagen no vaya detrás de la música
+if (process.platform === 'linux' && !process.env.PULSE_LATENCY_MSEC) {
+  process.env.PULSE_LATENCY_MSEC = '10';
+}
 
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 app.commandLine.appendSwitch('ozone-platform-hint', 'auto'); // Wayland nativo cuando lo hay
