@@ -138,6 +138,12 @@ async function start(){
     try { await openLoopback(); listDevices().catch(() => {}); return; }
     catch(e){ msg('No pude leer el audio del sistema (' + e.message + '). Pruebo con las entradas.'); }
   }
+  if (IS_APP && OS === 'linux' && !load('viz-dev')){
+    // la app ya arranca con el monitor de la salida como entrada por defecto
+    try { await openInput(); listDevices().then(() => devSel.value = 'default').catch(() => {});
+      msg('Entrada: lo que suena en el ordenador (monitor de la salida por defecto).'); return; }
+    catch(e){ msg('Sin acceso a la entrada: ' + e.message); return; }
+  }
   try {
     await openInput();                         // pide permiso; sin él no se ven los nombres
     const ds = await listDevices(), d = pick(ds);

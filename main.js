@@ -1,9 +1,16 @@
 // Visualizador Retro — proceso principal de Electron.
 // Abre la ventana y concede el audio sin preguntar cada vez:
 //  - Windows y macOS (13+): captura el audio del sistema ("loopback") sin instalar nada.
-//  - Linux: la página usa la entrada "Monitor of …" de PipeWire/PulseAudio.
+//  - Linux: la entrada por defecto de la app es el monitor de la salida (PULSE_SOURCE).
 const { app, BrowserWindow, session, desktopCapturer, Menu, shell } = require('electron');
 const path = require('path');
+
+// Linux: Chromium no enseña las entradas "Monitor of …" de PipeWire/PulseAudio.
+// Hacemos que la entrada por defecto de la app sea el monitor de la salida actual.
+// Si el usuario lanza la app con su propio PULSE_SOURCE, se respeta.
+if (process.platform === 'linux' && !process.env.PULSE_SOURCE) {
+  process.env.PULSE_SOURCE = '@DEFAULT_MONITOR@';
+}
 
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 app.commandLine.appendSwitch('ozone-platform-hint', 'auto'); // Wayland nativo cuando lo hay
