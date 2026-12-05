@@ -1,0 +1,449 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Visualizador retro</title>
+<style>
+  html,body{margin:0;height:100%;background:#000;color:#f0e6ff;font:15px/1.4 "Courier New",monospace;overflow:hidden}
+  #c{position:fixed;inset:0;width:100%;height:100%;image-rendering:pixelated;image-rendering:crisp-edges}
+  #crt{position:fixed;inset:0;pointer-events:none;
+    background:repeating-linear-gradient(0deg,rgba(0,0,0,.28) 0 1px,transparent 1px 3px),
+               radial-gradient(ellipse at center,transparent 60%,rgba(0,0,0,.65) 100%)}
+  #ui{position:fixed;left:16px;bottom:16px;right:16px;display:flex;flex-wrap:wrap;gap:8px;align-items:center;
+    background:rgba(10,0,25,.82);border:2px solid #ff3cac;padding:10px 12px;box-shadow:4px 4px 0 #2b86c5;transition:opacity .4s}
+  #ui.hidden{display:none}
+  button,label.btn,select{font:inherit;color:#fff;background:#2a0845;border:2px solid #ff3cac;padding:8px 12px;cursor:pointer}
+  select{max-width:240px;padding:8px}
+  button:hover,label.btn:hover{background:#ff3cac;color:#000}
+  button.on{background:#ffd319;color:#000;border-color:#ffd319}
+  input[type=file]{display:none}
+  .ctl{display:flex;align-items:center;gap:6px;font-size:13px}
+  .ctl input[type=range]{width:100px;accent-color:#ff3cac}
+  .meter{position:relative;display:inline-block;width:90px;height:10px;background:#1a0533;border:1px solid #ff3cac}
+  .meter i{position:absolute;left:0;top:0;bottom:0;width:0;background:#2aff6a}
+  .meter b{position:absolute;top:-3px;bottom:-3px;width:2px;background:#ffd319}
+  #fxm{background:linear-gradient(90deg,#ffd319,#ff2975)}
+  #msg{flex-basis:100%;color:#9ff;font-size:13px}
+  /* pantalla completa: sin panel, solo un botón pequeño para salir */
+  body.fs #ui{display:none}
+  #exitFs{display:none;position:fixed;top:14px;right:14px;width:44px;height:44px;padding:0;font-size:22px;line-height:1;background:rgba(10,0,25,.6);transition:opacity .4s}
+  body.fs #exitFs{display:block}
+  @media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="crt"></div>
+<button id="exitFs" title="Salir de pantalla completa" aria-label="Salir de pantalla completa">✕</button>
+<div id="ui">
+  <button id="bStart" class="on">▶ Iniciar</button>
+  <select id="dev" title="Entrada de audio"><option value="">Elegir entrada…</option></select>
+  <button id="bTab">Capturar pestaña (Chrome)</button>
+  <label class="btn">📁 Archivo<input id="file" type="file" accept="audio/*"></label>
+  <button id="bFs">⛶ Pantalla completa</button>
+  <span style="margin-left:auto"></span>
+  <button data-m="0" class="mode on">1 Osciloscopio</button>
+  <button data-m="1" class="mode">2 Barras 8-bit</button>
+  <button data-m="2" class="mode">3 Túnel</button>
+  <div class="ctl">Entrada <span class="meter"><i id="lvl"></i><b id="gateMark"></b></span></div>
+  <div class="ctl">Intensidad <span class="meter"><i id="fxm"></i></span></div>
+  <label class="ctl">Sensibilidad <input id="sens" type="range" min="0.4" max="2.5" step="0.05" value="1"></label>
+  <label class="ctl">Efectos <input id="fx" type="range" min="0" max="2" step="0.05" value="1"></label>
+  <label class="ctl">Voces <input id="voice" type="range" min="0" max="1" step="0.05" value="0.5"></label>
+  <label class="ctl">Umbral ruido <input id="gate" type="range" min="0" max="0.4" step="0.005" value="0.1"></label>
+  <label class="ctl">Retardo <input id="delay" type="range" min="0" max="600" step="10" value="0"> <span id="delayV">0 ms</span></label>
+  <label class="ctl"><input id="agc" type="checkbox" checked> Auto-ganancia</label>
+  <div id="msg">Pulsa Iniciar. Teclas: 1-3 modo · F o doble clic pantalla completa · H ocultar panel.</div>
+</div>
+<audio id="aud"></audio>
+
+<script>
+{
+// ================= Lienzo de baja resolución (look retro) =================
+const W = 320, H = 180;
+const $ = id => document.getElementById(id);
+const out = $('c'), o = out.getContext('2d');
+const mk = () => { const c = document.createElement('canvas'); c.width = W; c.height = H; return [c, c.getContext('2d')]; };
+const [buf, g] = mk(), [tmp, tg] = mk(), [tintA, ta] = mk(), [tintB, tb] = mk();
+function resize(){ out.width = innerWidth; out.height = innerHeight; o.imageSmoothingEnabled = false; }
+addEventListener('resize', resize); resize();
+const msg = t => $('msg').textContent = t;
+const load = k => { try { return localStorage.getItem(k); } catch(e){ return null; } };
+const save = (k, v) => { try { localStorage.setItem(k, v); } catch(e){} };
+const clamp = v => v < 0 ? 0 : v > 1 ? 1 : v;
+const IS_APP = /Electron/i.test(navigator.userAgent);
+const OS = /Win/.test(navigator.platform) ? 'win' : /Mac/.test(navigator.platform) ? 'mac' : 'linux';
+if (IS_APP) $('bTab').style.display = 'none';
+
+// ================= Audio =================
+// Un analizador para el espectro + tres filtrados (graves / medios / agudos) para las ondas.
+// Sin suavizado interno del navegador: el suavizado lo hacemos nosotros, así hay menos retraso.
+let ctx, an, aL, aM, aH, src, stream, fileNode, binHz = 44100 / 2048;
+let spec, wL, wM, wH, fNow, lNow, mNow, hNow, queue = [];
+const ui = { sens: 1, fx: 1, voice: .5, agc: true, gate: .1, delay: 0 };
+const AC = { echoCancellation: false, noiseSuppression: false, autoGainControl: false, latency: 0 };
+const newCtx = () => { if (!ctx) ctx = new AudioContext({ latencyHint: 'interactive' }); };
+
+function mkAn(){ const a = ctx.createAnalyser(); a.fftSize = 2048; a.smoothingTimeConstant = 0; return a; }
+function filt(type, f){ const b = ctx.createBiquadFilter(); b.type = type; b.frequency.value = f; b.Q.value = .7; return b; }
+function setup(node, toSpeakers){
+  newCtx();
+  if (src) try { src.disconnect(); } catch(e){}
+  an = mkAn(); aL = mkAn(); aM = mkAn(); aH = mkAn();
+  binHz = ctx.sampleRate / an.fftSize;
+  src = node; src.connect(an);
+  const lp = filt('lowpass', 250); src.connect(lp); lp.connect(aL);
+  const hp1 = filt('highpass', 250), lp2 = filt('lowpass', 2000); src.connect(hp1); hp1.connect(lp2); lp2.connect(aM);
+  const hp = filt('highpass', 2000); src.connect(hp); hp.connect(aH);
+  if (toSpeakers) an.connect(ctx.destination);   // solo archivo; la captura no se repite por altavoces
+  fNow = new Float32Array(an.frequencyBinCount);
+  lNow = new Float32Array(2048); mNow = new Float32Array(2048); hNow = new Float32Array(2048);
+  queue = []; initBands(); resetSong(); ctx.resume();
+}
+function stopStream(){ if (stream) stream.getTracks().forEach(t => t.stop()); stream = null; }
+
+const devSel = $('dev');
+async function listDevices(){
+  const ds = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'audioinput');
+  devSel.innerHTML = ds.map(d => `<option value="${d.deviceId}">${(d.label || 'Entrada').replace(/[<>&"]/g, '')}</option>`).join('');
+  return ds;
+}
+async function openInput(deviceId){
+  stopStream(); newCtx();
+  stream = await navigator.mediaDevices.getUserMedia({ audio: Object.assign({ deviceId: deviceId ? { exact: deviceId } : undefined }, AC) });
+  setup(ctx.createMediaStreamSource(stream), false);
+  const label = stream.getAudioTracks()[0].label;
+  msg('Entrada: ' + label + (/monitor|blackhole|loopback/i.test(label) ? ' (salida del sistema, sin ruido)' : ''));
+}
+// En la app de Windows y Mac, el propio programa captura el audio del sistema (loopback)
+async function openLoopback(){
+  stopStream(); newCtx();
+  stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: AC });
+  const at = stream.getAudioTracks();
+  if (!at.length) throw new Error('sin pista de audio');
+  stream.getVideoTracks().forEach(t => t.stop());
+  setup(ctx.createMediaStreamSource(new MediaStream(at)), false);
+  msg('Entrada: audio del sistema. Pon música en cualquier app.');
+}
+const isLoop = l => /monitor|blackhole|loopback|soundflower/i.test(l);
+function pick(ds){
+  return ds.find(d => d.deviceId === load('viz-dev'))
+    || ds.find(d => /monitor/i.test(d.label) && /bluez|nest|bluetooth/i.test(d.label))
+    || ds.find(d => isLoop(d.label))
+    || ds[0];
+}
+async function start(){
+  if (IS_APP && OS !== 'linux' && !load('viz-dev')){
+    try { await openLoopback(); listDevices().catch(() => {}); return; }
+    catch(e){ msg('No pude leer el audio del sistema (' + e.message + '). Pruebo con las entradas.'); }
+  }
+  try {
+    await openInput();                         // pide permiso; sin él no se ven los nombres
+    const ds = await listDevices(), d = pick(ds);
+    if (d && d.deviceId !== stream.getAudioTracks()[0].getSettings().deviceId) await openInput(d.deviceId);
+    devSel.value = stream.getAudioTracks()[0].getSettings().deviceId || (d && d.deviceId) || '';
+    if (!ds.some(x => isLoop(x.label))) msg(OS === 'mac'
+      ? 'Estás usando el micro. Para leer la salida del Mac, usa la app o instala BlackHole.'
+      : 'No veo ninguna entrada "Monitor of…". En pavucontrol > Grabación, pon esta app en el monitor de tu salida.');
+  } catch(e){ msg('Sin acceso a la entrada: ' + e.message); }
+}
+$('bStart').onclick = start;
+devSel.onchange = () => { if (!devSel.value) return; save('viz-dev', devSel.value); openInput(devSel.value).catch(e => msg(e.message)); };
+$('bTab').onclick = async () => {
+  try {
+    stopStream(); newCtx();
+    stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: AC });
+    if (!stream.getAudioTracks().length){ msg('No llegó audio. Marca "Compartir audio" en el diálogo.'); stopStream(); return; }
+    stream.getVideoTracks().forEach(t => t.stop());
+    setup(ctx.createMediaStreamSource(new MediaStream(stream.getAudioTracks())), false);
+    msg('Capturando audio de la pestaña.');
+  } catch(e){ msg('Captura no disponible aquí: ' + e.message); }
+};
+const aud = $('aud');
+$('file').onchange = e => {
+  const f = e.target.files[0]; if (!f) return;
+  stopStream(); newCtx();
+  aud.src = URL.createObjectURL(f);
+  if (!fileNode) fileNode = ctx.createMediaElementSource(aud);
+  setup(fileNode, true); aud.play(); msg('Reproduciendo: ' + f.name);
+};
+
+// ================= Análisis =================
+// 32 bandas logarítmicas 30 Hz–16 kHz. Cada banda = nivel (relativo al pico global)
+// + golpe (subida respecto a su media reciente).
+const NB = 32, bands = [], zoneIdx = [[], [], []];
+function initBands(){
+  bands.length = 0; zoneIdx.forEach(z => z.length = 0);
+  for (let i = 0; i < NB; i++){
+    const f0 = 30 * Math.pow(16000 / 30, i / NB), f1 = 30 * Math.pow(16000 / 30, (i + 1) / NB), fc = Math.sqrt(f0 * f1);
+    const lo = Math.floor(f0 / binHz), hi = Math.max(lo + 1, Math.floor(f1 / binHz));
+    const zone = fc < 250 ? 0 : fc < 2000 ? 1 : 2;
+    bands.push({ lo, hi, fc, zone }); zoneIdx[zone].push(i);
+  }
+}
+initBands();
+const lvl = new Float32Array(NB), slow = new Float32Array(NB).fill(-80), dbA = new Float32Array(NB), onA = new Float32Array(NB), prevDb = new Float32Array(NB);
+const Z = [0, 0, 0], O = [0, 0, 0];
+const det = [0, 1, 2].map(() => ({ m: 0, v: .01, last: 0, val: 0, str: 0 }));
+let gPeak = -30, gateOpen = 0, hue = 0, lastT = 0;
+const follow = (c, v) => v > c ? c + (v - c) * .75 : c + (v - c) * .16;   // sube al instante, baja suave
+
+// detector de golpe adaptativo; "str" = lo fuerte que fue respecto a lo normal en la canción
+function detect(d, x, t, gap){
+  const sd = Math.sqrt(d.v), hit = x > d.m + 1.6 * sd && x > .18 && t - d.last > gap;
+  if (hit){ d.last = t; d.val = 1; d.str = clamp((x - d.m) / (4 * sd + .05)); }
+  d.m += (x - d.m) * .04; d.v += ((x - d.m) ** 2 - d.v) * .04;
+  return hit;
+}
+
+// ---- Intensidad: lo que pasa ahora (≈0,5 s) comparado con lo normal en la canción (≈20 s).
+// Sube con solos (más notas rápidas = más cambios, y sonido más brillante) y con partes más duras.
+const S = { init: false, on: 0, song: 0, quiet: 0, fS: 0, fL: 0, cS: 0, cL: 0, lS: 0, lL: 0, raw: 0 };
+let intens = 0;
+function resetSong(){ S.init = false; S.on = 0; intens = 0; gateOpen = 0; }
+function intensity(dt){
+  let flux = 0, cen = 0, cw = 0;
+  for (let i = 0; i < NB; i++){
+    const d = dbA[i] - prevDb[i]; if (d > 0) flux += Math.min(d, 20); prevDb[i] = dbA[i];
+    const e = Math.max(0, dbA[i] - (gPeak - 45)); cen += e * i; cw += e;
+  }
+  flux /= NB; cen = cw ? cen / cw / (NB - 1) : 0;
+  const loud = gPeakRaw;
+  if (gateOpen < .5){ S.on = 0; if ((S.quiet += dt) > 2) S.init = false; return; }   // silencio largo = canción nueva
+  S.quiet = 0; if ((S.on += dt) < .4) return;     // espera a que el sonido sea estable
+  if (!S.init){ Object.assign(S, { init: true, song: 0, fS: flux, fL: flux, cS: cen, cL: cen, lS: loud, lL: loud }); }
+  const aS = 1 - Math.exp(-dt / .5);
+  S.fS += (flux - S.fS) * aS; S.cS += (cen - S.cS) * aS; S.lS += (loud - S.lS) * aS;
+  // la referencia sube despacio (no se "acostumbra" al solo) y baja más rápido
+  // los primeros segundos de cada canción la referencia aprende rápido
+  S.song += dt; const warm = S.song < 5;
+  const up = 1 - Math.exp(-dt / (warm ? .8 : 30)), dn = 1 - Math.exp(-dt / (warm ? .8 : 8));
+  const ema = (L, x) => L + (x - L) * (x > L ? up : dn);
+  S.fL = ema(S.fL, S.fS); S.cL = ema(S.cL, S.cS); S.lL = ema(S.lL, S.lS);
+  S.raw = warm ? 0 : 1.2 * Math.max(0, Math.log2((S.fS + .3) / (S.fL + .3))) + 8 * Math.max(0, S.cS - S.cL) + (S.lS - S.lL) / 5;
+  intens += (clamp((S.raw - .25) / .8) - intens) * (1 - Math.exp(-dt / .35));
+}
+
+function demo(t){
+  if (!spec || spec.length !== 1024){ spec = new Float32Array(1024); wL = new Float32Array(2048); wM = new Float32Array(2048); wH = new Float32Array(2048); }
+  const kT = (t % 480) / 480, hT = (t % 240) / 240, sT = ((t + 240) % 960) / 960;
+  for (let k = 0; k < 1024; k++){
+    const f = k * binHz + 1; let d = -58 - 3.5 * Math.log2(f / 1000) + 5 * Math.sin(f / 250 + t / 600);
+    if (f < 140) d += 24 * Math.exp(-kT * 7);
+    if (f > 300 && f < 1800) d += 14 * Math.exp(-sT * 9);
+    if (f > 5000) d += 20 * Math.exp(-hT * 12);
+    spec[k] = d;
+  }
+  for (let i = 0; i < 2048; i++){
+    wL[i] = Math.sin(i / 45 + t / 40) * (.2 + Math.exp(-kT * 4));
+    wM[i] = Math.sin(i / 9 + t / 20) * (.2 + .6 * Math.exp(-sT * 6));
+    wH[i] = Math.sin(i * 1.3) * Math.sin(i * .21) * (.1 + Math.exp(-hT * 10));
+  }
+  gateOpen = 1;
+}
+
+let gPeakRaw = -60;
+function analyse(t){
+  const dt = Math.min(.1, Math.max(.001, (t - lastT) / 1000)); lastT = t;
+  if (!an) demo(t);
+  else {
+    an.getFloatFrequencyData(fNow);
+    aL.getFloatTimeDomainData(lNow); aM.getFloatTimeDomainData(mNow); aH.getFloatTimeDomainData(hNow);
+    if (ui.delay > 0){
+      queue.push({ t, s: fNow.slice(), l: lNow.slice(), m: mNow.slice(), h: hNow.slice() });
+      while (queue.length > 1 && queue[1].t <= t - ui.delay) queue.shift();
+      const q = queue[0]; spec = q.s; wL = q.l; wM = q.m; wH = q.h;
+    } else { queue.length = 0; spec = fNow; wL = lNow; wM = mNow; wH = hNow; }
+  }
+  let gRaw = -200, gTilt = -200;
+  for (let i = 0; i < NB; i++){
+    const b = bands[i]; let p = 0;
+    for (let k = b.lo; k < b.hi; k++) p += Math.pow(10, spec[k] / 10);
+    const raw = 10 * Math.log10(p / (b.hi - b.lo) + 1e-12);
+    const db = raw + 4.5 * Math.log2(b.fc / 1000);    // compensa que la música siempre tiene más graves
+    dbA[i] = db; if (raw > gRaw) gRaw = raw; if (db > gTilt) gTilt = db;
+  }
+  gPeakRaw = gRaw;
+  if (an){
+    const rawLevel = clamp((gRaw + 100) / 80);
+    gateOpen += ((rawLevel > ui.gate ? 1 : 0) - gateOpen) * .1;
+    $('lvl').style.width = Math.min(100, rawLevel / .5 * 50) + '%';
+    $('gateMark').style.left = Math.min(100, ui.gate / .5 * 50) + '%';
+  }
+  gPeak = ui.agc ? Math.max(gTilt, gPeak - .03) : -25;
+  const E = intens * ui.fx;
+  const R = 48 / (ui.sens * (1 + .35 * E));             // en los momentos intensos se abre más el rango
+  for (let i = 0; i < NB; i++){
+    const level = Math.pow(clamp((dbA[i] - (gPeak - R)) / R), 1.8);
+    slow[i] += (dbA[i] - slow[i]) * .1;
+    const on = clamp((dbA[i] - slow[i] - 1) / 8);
+    onA[i] = on;
+    const wz = bands[i].zone === 1 ? ui.voice : 1;
+    lvl[i] = follow(lvl[i], clamp((.7 * level + .6 * on) * wz) * gateOpen);
+  }
+  for (let z = 0; z < 3; z++){
+    let s = 0, so = 0; for (const i of zoneIdx[z]){ s += lvl[i]; so += onA[i]; }
+    Z[z] = s / zoneIdx[z].length; O[z] = so / zoneIdx[z].length * gateOpen;
+    det[z].val *= z === 2 ? .8 : .88;
+  }
+  if (detect(det[0], O[0], t, 180)) hue = (hue + 37) % 360;
+  detect(det[1], O[1], t, 150); det[1].val *= ui.voice; detect(det[2], O[2], t, 90);
+  if (an) intensity(dt);
+  $('fxm').style.width = intens * 100 + '%';
+}
+
+// ================= Modos =================
+// Eje horizontal = espectro: izquierda graves, centro voces/medios, derecha agudos.
+const val = u => { const f = clamp(u) * (NB - 1), i = Math.min(NB - 2, f | 0), r = f - i; return lvl[i] * (1 - r) + lvl[i + 1] * r; };
+const colorAt = u => { u = clamp(u); const h = u < .5 ? 343 + u * 2 * 67 : 410 + (u - .5) * 2 * 131; return `hsl(${h % 360},100%,58%)`; };
+const hGrad = (alpha = 1) => { const gr = g.createLinearGradient(0, 0, W, 0);
+  gr.addColorStop(0, `rgba(255,41,117,${alpha})`); gr.addColorStop(.5, `rgba(255,211,25,${alpha})`); gr.addColorStop(1, `rgba(45,226,230,${alpha})`); return gr; };
+const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a)); return t * t * (3 - 2 * t); };
+const path = (pts, close) => { g.beginPath(); pts.forEach(([x, y], j) => j ? g.lineTo(x, y) : g.moveTo(x, y)); if (close) g.closePath(); };
+
+const wp = [.1, .1, .1];
+function trig(w, len){ for (let i = 1; i < w.length - len; i++) if (w[i - 1] < 0 && w[i] >= 0) return i; return 0; }
+function scope(){
+  // una sola línea: a la izquierda la onda de los graves, en el centro la de las voces,
+  // a la derecha la de los agudos, fundidas sin cortes
+  const E = intens * ui.fx;
+  g.fillStyle = `rgba(2,4,8,${.3 - E * .12})`; g.fillRect(0, 0, W, H);   // más estela cuando sube la intensidad
+  g.fillStyle = 'rgba(120,255,160,.07)';
+  for (let x = 0; x < W; x += 32) g.fillRect(x, 0, 1, H);
+  for (let y = 0; y <= H; y += 30) g.fillRect(0, y, W, 1);
+  const waves = [[wL, 1800], [wM, 500], [wH, 150]];
+  const st = waves.map(([w, len]) => trig(w, len));
+  const kz = waves.map(([w], z) => {
+    let m = 1e-4; for (let i = 0; i < w.length; i++){ const a = Math.abs(w[i]); if (a > m) m = a; }
+    wp[z] = Math.max(m, wp[z] * .995);
+    return (.2 + .8 * Z[z]) / wp[z] * gateOpen * (z === 1 ? .4 + .6 * ui.voice : 1);
+  });
+  const cy = H / 2, amp = H * .42 * (1 + .2 * E), pts = [], mir = [];
+  for (let x = 0; x <= W; x++){
+    const u = x / W, wb = 1 - smooth(.22, .45, u), wt = smooth(.55, .78, u), wm = 1 - wb - wt;
+    let v = 0;
+    waves.forEach(([w, len], z) => { const wgt = z === 0 ? wb : z === 1 ? wm : wt; if (wgt > 0) v += wgt * w[st[z] + Math.floor(u * len)] * kz[z]; });
+    v = Math.max(-1.15, Math.min(1.15, v));
+    pts.push([x, cy - v * amp]); mir.push([x, cy + v * amp * .6]);
+  }
+  const hit = Math.max(det[0].val, det[1].val, det[2].val);
+  const line = (p, lw, alpha, blur) => { g.save(); g.strokeStyle = hGrad(alpha); g.lineWidth = lw; g.shadowColor = '#fff'; g.shadowBlur = blur; path(p); g.stroke(); g.restore(); };
+  if (E > .2) line(mir, 1, E * .5, 0);                       // eco espejado en momentos intensos
+  line(pts, 4 + hit * 3 + E * 2, .18, 0);                    // halo
+  line(pts, 1.2 + hit * .8 + E * .8, 1, 2 + hit * 6 + E * 3);     // trazo
+}
+
+const peaks = new Float32Array(NB);
+function bars(){
+  const E = intens * ui.fx;
+  g.fillStyle = '#000'; g.fillRect(0, 0, W, H);
+  const rows = 22, top = 6, bottom = H - 6, cell = (bottom - top) / rows, bw = (W - 8) / NB;
+  for (let i = 0; i < NB; i++){
+    const u = i / (NB - 1), x = 4 + i * bw, lit = Math.round(lvl[i] * rows);
+    peaks[i] = Math.max(peaks[i] - .12, lit);
+    g.fillStyle = colorAt(u);
+    for (let r = 0; r < rows; r++){ g.globalAlpha = r < lit ? .45 + .55 * r / rows : .06; g.fillRect(x + 1, bottom - (r + 1) * cell + 1, bw - 2, cell - 2); }
+    if (lit > 0 && E > .1){ g.fillStyle = '#fff'; g.globalAlpha = Math.min(.7, E * .8); g.fillRect(x + 1, bottom - lit * cell + 1, bw - 2, cell - 2); }  // puntas al rojo blanco
+    g.globalAlpha = 1; g.fillStyle = '#fff'; g.fillRect(x + 1, bottom - (Math.round(peaks[i]) + 1) * cell + 1, bw - 2, 1.5);
+  }
+}
+
+const ringRot = [0, 0, 0];
+function ringPath(idx, base, amp, rot, hit){
+  // el espectro de la zona recorre el aro de ida y vuelta (simétrico, sin escalones) y el aro gira
+  const n = idx.length, P = 180, pts = [];
+  for (let j = 0; j <= P; j++){
+    const a = rot + j / P * Math.PI * 2, m = (j / P * 2 * n) % (2 * n), q = (m < n ? m : 2 * n - m) * (n - 1) / n;
+    const i0 = Math.floor(q), i1 = Math.min(n - 1, i0 + 1), f = q - i0, sm = f * f * (3 - 2 * f);
+    const rr = base + (lvl[idx[i0]] * (1 - sm) + lvl[idx[i1]] * sm) * amp + hit * 6;
+    pts.push([W / 2 + Math.cos(a) * rr * 1.35, H / 2 + Math.sin(a) * rr]);
+  }
+  return pts;
+}
+function tunnel(){
+  // aro exterior = graves (respira con el bombo y empuja el túnel)
+  // aro interior = agudos (gira rápido al revés, chispas con los platillos)
+  const E = intens * ui.fx, k = det[0].val;
+  tg.clearRect(0, 0, W, H); tg.drawImage(buf, 0, 0);
+  g.fillStyle = '#000'; g.fillRect(0, 0, W, H);
+  const s = 1.02 + Z[0] * .05 + k * .05 + E * .03;
+  g.save(); g.globalAlpha = .87 + E * .06; g.translate(W / 2, H / 2); g.rotate(.003 + Z[1] * .012 + E * .01); g.scale(s, s);
+  g.drawImage(tmp, -W / 2, -H / 2); g.restore();
+  ringRot[0] += .003 + Z[0] * .01; ringRot[1] -= .015 + Z[2] * .05 + E * .03; ringRot[2] -= .006;
+  const draw = (pts, col, lw, blur, a = 1) => { g.save(); g.globalAlpha = a; g.strokeStyle = col; g.lineWidth = lw; g.shadowColor = col; g.shadowBlur = blur; path(pts, true); g.stroke(); g.restore(); };
+  const hi = zoneIdx[2].concat(zoneIdx[1].slice(-3));
+  if (E > .15) draw(ringPath(zoneIdx[0], 62, 40, ringRot[2], k), `hsl(${280 + hue % 60},100%,65%)`, 1.5, 10, Math.min(1, E));  // aro extra en solos/partes duras
+  draw(ringPath(zoneIdx[0], 34 + Z[0] * 8, 30, ringRot[0], k), `hsl(${320 + hue % 50},100%,${55 + k * 20}%)`, 2.5 + k * 2.5, 4 + k * 14);
+  draw(ringPath(hi, 13, 16 + E * 8, ringRot[1], det[2].val), `hsl(${180 + hue / 8},90%,${55 + det[2].val * 25}%)`, 1 + det[2].val + E, 2 + det[2].val * 8);
+  const sparks = (det[2].val > .6 ? 16 : 0) + E * 40;
+  g.fillStyle = '#bff';
+  for (let j = 0; j < sparks; j++){ const a = Math.random() * 6.28, r = 20 + Math.random() * 70; g.fillRect(W / 2 + Math.cos(a) * r * 1.35 | 0, H / 2 + Math.sin(a) * r | 0, 1, 1); }
+}
+
+// ================= Controles =================
+const modes = [scope, bars, tunnel];
+let mode = Math.min(2, +(load('viz-mode2') || 0));
+function setMode(m){ mode = m; save('viz-mode2', m); document.querySelectorAll('.mode').forEach(b => b.classList.toggle('on', +b.dataset.m === m)); g.fillStyle = '#000'; g.fillRect(0, 0, W, H); }
+document.querySelectorAll('.mode').forEach(b => b.onclick = () => setMode(+b.dataset.m));
+setMode(mode);
+function toggleFS(){
+  if (document.fullscreenElement) document.exitFullscreen();
+  else document.documentElement.requestFullscreen().catch(e => msg('Pantalla completa no permitida: ' + e.message));
+}
+$('bFs').onclick = toggleFS; out.ondblclick = toggleFS; $('exitFs').onclick = toggleFS;
+document.addEventListener('fullscreenchange', () => { document.body.classList.toggle('fs', !!document.fullscreenElement); wake(); });
+addEventListener('keydown', e => {
+  if (e.target.tagName === 'SELECT') return;
+  if (e.key >= '1' && e.key <= '3') setMode(+e.key - 1);
+  if (e.key === 'f' || e.key === 'F') toggleFS();
+  if (e.key === 'h' || e.key === 'H') $('ui').classList.toggle('hidden');
+});
+const slider = (id, key, fmt) => {
+  const set = v => { ui[key] = +v; $(id).value = v; if (fmt) fmt(v); save('viz-' + key, v); };
+  $(id).oninput = e => set(e.target.value);
+  if (load('viz-' + key) !== null) set(load('viz-' + key));
+};
+slider('sens', 'sens'); slider('fx', 'fx'); slider('voice', 'voice'); slider('gate', 'gate');
+slider('delay', 'delay', v => $('delayV').textContent = v + ' ms');
+$('agc').onchange = e => { ui.agc = e.target.checked; gPeak = -30; };
+
+// el panel y el botón ✕ se esconden tras 4 s sin mover el ratón
+let idle; const panel = $('ui'), exitB = $('exitFs');
+function wake(){
+  panel.style.opacity = 1; exitB.style.opacity = 1; document.body.style.cursor = ''; clearTimeout(idle);
+  idle = setTimeout(() => { if ((an || document.fullscreenElement) && !panel.matches(':hover') && !exitB.matches(':hover')){ panel.style.opacity = 0; exitB.style.opacity = 0; document.body.style.cursor = 'none'; } }, 4000);
+}
+addEventListener('mousemove', wake); wake();
+
+// ================= Bucle =================
+function frame(t){
+  analyse(t); modes[mode]();
+  const E = intens * ui.fx, kick = det[0].val * det[0].str;
+  o.fillStyle = '#000'; o.fillRect(0, 0, out.width, out.height);
+  const k = Math.min(out.width / W, out.height / H), dw = W * k, dh = H * k;
+  // temblor de pantalla con los golpes fuertes, mayor en momentos intensos
+  const sh = (kick * (3 + 6 * E) + E * 1.2) * k / 2.5;
+  const x0 = (out.width - dw) / 2 + (Math.random() - .5) * sh, y0 = (out.height - dh) / 2 + (Math.random() - .5) * sh;
+  const off = E > .08 ? (E * 1.6 + kick * E * 2) * k : 0;
+  if (!off) o.drawImage(buf, x0, y0, dw, dh);
+  else {
+    // separación de color tipo VHS en solos y partes duras: el rojo se va a un lado y el cian al otro.
+    // Sumados reconstruyen la imagen original, así que no se lava el color.
+    const split = (c, cc, col) => { cc.globalCompositeOperation = 'copy'; cc.drawImage(buf, 0, 0);
+      cc.globalCompositeOperation = 'multiply'; cc.fillStyle = col; cc.fillRect(0, 0, W, H);
+      cc.globalCompositeOperation = 'destination-in'; cc.drawImage(buf, 0, 0); cc.globalCompositeOperation = 'source-over'; };
+    split(tintA, ta, '#f00'); split(tintB, tb, '#0ff');
+    o.save(); o.globalCompositeOperation = 'lighter';
+    o.drawImage(tintA, x0 - off, y0, dw, dh); o.drawImage(tintB, x0 + off, y0, dw, dh); o.restore();
+  }
+  if (kick * E > .05){ o.fillStyle = `rgba(255,255,255,${Math.min(.16, kick * E * .22)})`; o.fillRect(0, 0, out.width, out.height); }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+window.vizDebug = () => ({ intens, raw: S.raw, fS: S.fS, fL: S.fL, cS: S.cS, cL: S.cL, lS: S.lS, lL: S.lL });
+if (IS_APP) start();     // en la app arranca solo
+}
+</script>
+</body>
+</html>
