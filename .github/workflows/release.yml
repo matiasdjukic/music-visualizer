@@ -1,10 +1,10 @@
 name: Build y release
 
-# Al subir una etiqueta vX.Y.Z se compila la app en Linux, Windows y macOS
-# y se publican los instaladores en la página de Releases.
+# Al publicar una Release (con etiqueta vX.Y.Z) se compila la app en Linux,
+# Windows y macOS y se suben los instaladores a esa Release.
 on:
-  push:
-    tags: ['v*']
+  release:
+    types: [published]
   workflow_dispatch:
 
 permissions:

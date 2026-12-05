@@ -62,7 +62,7 @@ npm run dist:linux   # AppImage, .pacman y .deb en dist/
 
 La página `app/index.html` también funciona sola en Chrome o Firefox, sin Electron.
 
-Para publicar una versión nueva: sube la versión en `package.json`, crea una etiqueta `vX.Y.Z` y súbela (`git push --tags`). GitHub Actions compila para los tres sistemas y publica los instaladores en Releases.
+Para publicar una versión nueva: sube la versión en `package.json` y crea una Release en GitHub con la etiqueta `vX.Y.Z` (la misma versión). GitHub Actions compila para los tres sistemas y añade los instaladores a esa Release en unos 10 minutos.
 
 ## Licencia
 
