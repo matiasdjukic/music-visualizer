@@ -42,6 +42,7 @@
   <button id="bTab">Capturar pestaña (Chrome)</button>
   <label class="btn">📁 Archivo<input id="file" type="file" accept="audio/*"></label>
   <button id="bFs">⛶ Pantalla completa</button>
+  <button id="bCal" title="Mide con el micro cuánto tarda la música en sonar (Bluetooth, altavoces) y ajusta el retardo">🎯 Calibrar</button>
   <span style="margin-left:auto"></span>
   <button data-m="0" class="mode on">1 Osciloscopio</button>
   <button data-m="1" class="mode">2 Barras 8-bit</button>
@@ -52,9 +53,9 @@
   <label class="ctl">Efectos <input id="fx" type="range" min="0" max="2" step="0.05" value="1"></label>
   <label class="ctl">Voces <input id="voice" type="range" min="0" max="1" step="0.05" value="0.5"></label>
   <label class="ctl">Umbral ruido <input id="gate" type="range" min="0" max="0.4" step="0.005" value="0.1"></label>
-  <label class="ctl">Retardo <input id="delay" type="range" min="0" max="600" step="10" value="0"> <span id="delayV">0 ms</span></label>
+  <label class="ctl">Retardo <input id="delay" type="range" min="0" max="800" step="10" value="0"> <span id="delayV">0 ms</span></label>
   <label class="ctl"><input id="agc" type="checkbox" checked> Auto-ganancia</label>
-  <div id="msg">Pulsa Iniciar. Teclas: 1-3 modo · F o doble clic pantalla completa · H ocultar panel.</div>
+  <div id="msg">Pulsa Iniciar. Si la imagen no va a la vez que la música (Bluetooth), pulsa Calibrar. Teclas: 1-3 modo · F o doble clic pantalla completa · H ocultar panel.</div>
 </div>
 <audio id="aud"></audio>
 
@@ -409,9 +410,10 @@ const slider = (id, key, fmt) => {
   const set = v => { ui[key] = +v; $(id).value = v; if (fmt) fmt(v); save('viz-' + key, v); };
   $(id).oninput = e => set(e.target.value);
   if (load('viz-' + key) !== null) set(load('viz-' + key));
+  return set;
 };
 slider('sens', 'sens'); slider('fx', 'fx'); slider('voice', 'voice'); slider('gate', 'gate');
-slider('delay', 'delay', v => $('delayV').textContent = v + ' ms');
+const setDelay = slider('delay', 'delay', v => $('delayV').textContent = v + ' ms');
 $('agc').onchange = e => { ui.agc = e.target.checked; gPeak = -30; };
 
 // el panel y el botón ✕ se esconden tras 4 s sin mover el ratón
@@ -421,6 +423,94 @@ function wake(){
   idle = setTimeout(() => { if ((an || document.fullscreenElement) && !panel.matches(':hover') && !exitB.matches(':hover')){ panel.style.opacity = 0; exitB.style.opacity = 0; document.body.style.cursor = 'none'; } }, 4000);
 }
 addEventListener('mousemove', wake); wake();
+
+// ================= Calibración automática del retardo =================
+// La app lee el audio ANTES de que suene (Bluetooth, altavoces con retraso…).
+// Escuchamos lo mismo con el micrófono y buscamos cuánto llega tarde.
+// --- Método principal: correlación cruzada GCC-PHAT sobre las muestras reales (la técnica de los
+// canceladores de eco). Da un pico nítido en el retardo verdadero aunque la música sea repetitiva.
+function fft(re, im, inv){
+  const n = re.length;
+  for (let i = 1, j = 0; i < n; i++){ let bit = n >> 1; for (; j & bit; bit >>= 1) j ^= bit; j ^= bit;
+    if (i < j){ let t = re[i]; re[i] = re[j]; re[j] = t; t = im[i]; im[i] = im[j]; im[j] = t; } }
+  for (let len = 2; len <= n; len <<= 1){
+    const ang = (inv ? 2 : -2) * Math.PI / len, wr = Math.cos(ang), wi = Math.sin(ang), h = len >> 1;
+    for (let i = 0; i < n; i += len){ let cr = 1, ci = 0;
+      for (let j = 0; j < h; j++){ const a = i + j, b = a + h, xr = re[b] * cr - im[b] * ci, xi = re[b] * ci + im[b] * cr;
+        re[b] = re[a] - xr; im[b] = im[a] - xi; re[a] += xr; im[a] += xi; const t = cr * wr - ci * wi; ci = cr * wi + ci * wr; cr = t; } }
+  }
+}
+// mon = lo que sale por la salida, mic = lo que oye el micro, sr = Hz. Devuelve { ms, conf }.
+function gccLag(mon, mic, sr, maxMs = 800){
+  const D = Math.max(1, Math.round(sr / 16000)), fs = sr / D, len = Math.floor(Math.min(mon.length, mic.length) / D);
+  let n = 1; while (n < 2 * len) n <<= 1;
+  const ar = new Float64Array(n), ai = new Float64Array(n), br = new Float64Array(n), bi = new Float64Array(n);
+  for (let i = 0; i < len; i++){ let x = 0, y = 0; for (let k = 0; k < D; k++){ x += mon[i * D + k]; y += mic[i * D + k]; }
+    const w = .5 - .5 * Math.cos(2 * Math.PI * i / (len - 1)); ar[i] = x * w; br[i] = y * w; }
+  fft(ar, ai, false); fft(br, bi, false);
+  const lo = Math.floor(200 / fs * n), hi = Math.floor(6000 / fs * n);
+  for (let k = 0; k < n; k++){
+    const inBand = (k >= lo && k <= hi) || (k >= n - hi && k <= n - lo);
+    const cr = br[k] * ar[k] + bi[k] * ai[k], ci = bi[k] * ar[k] - br[k] * ai[k], mag = Math.hypot(cr, ci) + 1e-12;
+    ar[k] = inBand ? cr / mag : 0; ai[k] = inBand ? ci / mag : 0;
+  }
+  fft(ar, ai, true);
+  const maxL = Math.min(Math.round(maxMs / 1000 * fs), len - 1);
+  let best = -Infinity, bl = 0, sum = 0;
+  for (let L = 0; L <= maxL; L++){ const v = ar[L]; sum += Math.abs(v); if (v > best){ best = v; bl = L; } }
+  const conf = best / (sum / (maxL + 1));   // cuántas veces destaca el pico sobre la media
+  let lag = bl; if (bl > 0 && bl < maxL){ const y0 = ar[bl - 1], y1 = ar[bl], y2 = ar[bl + 1], d = (y0 - y2) / (2 * (y0 - 2 * y1 + y2)); if (isFinite(d)) lag += Math.max(-.5, Math.min(.5, d)); }
+  return { ms: lag / fs * 1000, conf };
+}
+window.vizGcc = gccLag;   // para pruebas
+
+let calibrating = false;
+async function calibrate(){
+  if (calibrating) return;
+  if (!an || !stream){ msg('Primero pulsa Iniciar y pon música.'); return; }
+  let ms, msrc, node, merge, sink, mainSrc;
+  try {
+    const cur = stream.getAudioTracks()[0].getSettings().deviceId || '';
+    const ds = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'audioinput');
+    const linuxApp = IS_APP && OS === 'linux';   // ahí "default" es el monitor, no el micro
+    const mic = ds.find(d => d.deviceId !== cur && d.deviceId !== 'communications' && !isLoop(d.label) && !(linuxApp && d.deviceId === 'default'));
+    if (!mic){ msg('No encuentro un micrófono para calibrar. Ajusta el Retardo a mano.'); return; }
+    ms = await navigator.mediaDevices.getUserMedia({ audio: Object.assign({ deviceId: { exact: mic.deviceId } }, AC) });
+    calibrating = true; $('bCal').classList.add('on');
+    // grabamos las dos señales a la vez, muestra a muestra, dentro del mismo reloj de audio
+    // (canal 0 = salida, canal 1 = micro). ScriptProcessor funciona también abriendo el archivo directamente.
+    merge = ctx.createChannelMerger(2);
+    node = ctx.createScriptProcessor(4096, 2, 1);
+    sink = ctx.createGain(); sink.gain.value = 0;
+    msrc = ctx.createMediaStreamSource(ms);
+    mainSrc = src; mainSrc.connect(merge, 0, 0); msrc.connect(merge, 0, 1);
+    merge.connect(node); node.connect(sink); sink.connect(ctx.destination);
+    const DUR = 8, need = Math.round(DUR * ctx.sampleRate), A = new Float32Array(need), M = new Float32Array(need);
+    let got = 0;
+    await new Promise((res, rej) => {
+      const to = setTimeout(() => rej(new Error('no llega audio del micro')), (DUR + 6) * 1000);
+      node.onaudioprocess = e => {
+        if (got >= need) return;
+        const a = e.inputBuffer.getChannelData(0), m = e.inputBuffer.getChannelData(1), k = Math.min(a.length, need - got);
+        A.set(a.subarray(0, k), got); M.set(m.subarray(0, k), got); got += k;
+        msg(`Calibrando: escucho la música con el micrófono (${mic.label || 'micro'})… ${Math.ceil((need - got) / ctx.sampleRate)} s. Deja sonar algo con ritmo.`);
+        if (got >= need){ clearTimeout(to); res(); }
+      };
+    });
+    node.onaudioprocess = null;
+    const { ms: lagMs, conf } = gccLag(A, M, ctx.sampleRate);
+    if (conf < 12){ msg('No oí bien la música con el micro. Sube el volumen, acerca el portátil al altavoz y vuelve a calibrar.'); return; }
+    const d = Math.min(800, Math.round(lagMs / 10) * 10);
+    setDelay(d);
+    msg(d < 20 ? 'Calibrado: la imagen y la música ya van a la vez.' : `Calibrado: la música suena ${d} ms después de que la app la lea. Imagen retrasada ${d} ms.`);
+  } catch(e){ msg('No pude calibrar: ' + e.message); }
+  finally {
+    if (ms) ms.getTracks().forEach(t => t.stop());
+    try { if (msrc) msrc.disconnect(); if (mainSrc && merge) mainSrc.disconnect(merge); if (merge) merge.disconnect(); if (node) node.disconnect(); if (sink) sink.disconnect(); } catch(e){}
+    calibrating = false; $('bCal').classList.remove('on');
+  }
+}
+$('bCal').onclick = calibrate;
 
 // ================= Bucle =================
 function frame(t){

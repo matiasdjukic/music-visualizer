@@ -29,6 +29,8 @@ Descarga la última versión en [Releases](https://github.com/matiasdjukic/music
 | **macOS antiguo** | Instala [BlackHole](https://github.com/ExistentialAudio/BlackHole) y crea un *dispositivo de salida múltiple* con tus altavoces y BlackHole. La app elige BlackHole sola. |
 | **Linux** | Usa la entrada **"Monitor of …"** de PipeWire/PulseAudio, que la app elige sola. Si no la ves, en `pavucontrol` › Grabación pon la app en el monitor de tu salida. |
 
+Con altavoces Bluetooth o inalámbricos, el sonido llega 100–300 ms después de que la app lo lee. Pulsa **🎯 Calibrar** con música sonando y la app retrasa la imagen lo justo.
+
 La música tiene que **sonar en el ordenador**. Si la mandas a otro aparato con Spotify Connect o Chromecast, el ordenador no la recibe. Para usar un altavoz Bluetooth sí funciona, porque el sonido sale del ordenador.
 
 ## macOS: "la app está dañada" o "no se puede abrir"
@@ -50,7 +52,8 @@ xattr -cr "/Applications/Visualizador Retro.app"
 | Efectos | Fuerza de los efectos en solos y partes duras (0 = apagados) |
 | Voces | Cuánto mueven las voces y los medios |
 | Umbral ruido | Por debajo de este nivel se considera silencio |
-| Retardo | Retrasa la imagen. Úsalo solo si la imagen va **antes** que el sonido (altavoces Bluetooth). Si la imagen va después, déjalo en 0 |
+| 🎯 Calibrar | Escucha 8 s con el micrófono, mide cuánto tarda la música en sonar (Bluetooth, altavoces inalámbricos) y ajusta el Retardo solo |
+| Retardo | Retrasa la imagen para que coincida con lo que oyes. Lo ajusta Calibrar; también se puede mover a mano |
 
 ## Desarrollo
 
