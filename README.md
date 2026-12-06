@@ -52,7 +52,7 @@ xattr -cr "/Applications/Visualizador Retro.app"
 | Efectos | Fuerza de los efectos en solos y partes duras (0 = apagados) |
 | Voces | Cuánto mueven las voces y los medios |
 | Umbral ruido | Por debajo de este nivel se considera silencio |
-| 🎯 Calibrar | Escucha 8 s con el micrófono, mide cuánto tarda la música en sonar (Bluetooth, altavoces inalámbricos) y ajusta el Retardo solo |
+| Calibrar | Escucha 8 s con el micrófono, mide cuánto tarda la música en sonar (Bluetooth, altavoces inalámbricos) y ajusta el Retardo solo |
 | Retardo | Retrasa la imagen para que coincida con lo que oyes. Lo ajusta Calibrar; también se puede mover a mano |
 
 ## Desarrollo
